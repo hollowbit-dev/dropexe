@@ -599,9 +599,14 @@ $('#mac-btn').onclick = async () => {
 $('#more-btn').onclick = (e) => openMenu(e.currentTarget);
 $('#add-btn').onclick = async () => { const f = await dx.chooseFiles(); if (f.length) addFiles(f); };
 $('#by').onclick = () => window.open('https://hollowbit.dev/');
+$('#wine-btn').onclick = () => { $('#wine-sheet').hidden = false; $('#wine-close').focus(); };
+$('#wine-close').onclick = () => { $('#wine-sheet').hidden = true; $('#wine-btn').focus(); };
+$('#wine-crossover').onclick = () => window.open('https://www.codeweavers.com/crossover');
+$('#wine-donate').onclick = () => window.open('https://www.winehq.org/donate');
 
 document.addEventListener('keydown', (e) => {
   if (e.target.isContentEditable || !$('#fix-sheet').hidden || !$('#pick-sheet').hidden || !$('#import-sheet').hidden) return;
+  if (!$('#wine-sheet').hidden) { if (e.key === 'Escape') $('#wine-close').click(); return; }
   if (e.key === 'Escape') { $('#menu').hidden = true; $('#log-sheet').hidden = true; $('#remove-sheet').hidden = true; if (!$('#pad-sheet').hidden) $('#pad-close').click(); }
   if (S.tab !== 'library' || !$('#menu').hidden) return;
   const list = ordered(); const i = list.findIndex((x) => x.id === S.sel);

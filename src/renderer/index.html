@@ -156,6 +156,16 @@
   </div>
 </div>
 
+<!-- support Wine -->
+<div class="sheet" id="wine-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="wine-title">
+  <div class="sheet-card">
+    <h2 id="wine-title" class="sheet-title">Support Wine</h2>
+    <p class="sheet-text">DropExe runs on Wine, free software built by other people over many years. CodeWeavers, who make CrossOver, say their developers make about two thirds of its code changes.</p>
+    <p class="sheet-text">If DropExe is useful to you, consider buying CrossOver or donating to Wine. DropExe earns nothing from these links.</p>
+    <div class="sheet-foot"><button class="btn ghost" id="wine-close">Close</button><span class="grow"></span><button class="btn ghost" id="wine-crossover">See CrossOver</button><button class="btn primary" id="wine-donate">Donate to Wine</button></div>
+  </div>
+</div>
+
 <!-- log -->
 <div class="sheet" id="log-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="log-title">
   <div class="sheet-card wide">
@@ -166,7 +176,7 @@
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-<footer class="foot"><button class="link" id="by">DropExe <span id="ver"></span> by Hollowbit</button><span class="update" id="update" hidden></span></footer>
+<footer class="foot"><button class="link" id="by">DropExe <span id="ver"></span> by Hollowbit</button><button class="link" id="wine-btn">Support Wine</button><span class="update" id="update" hidden></span></footer>
 <script src="app.js"></script>
 </body>
 </html>

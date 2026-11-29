@@ -44,6 +44,15 @@ DropExe is a launcher built on free, open-source work:
 
 Thanks to [Highball](https://github.com/gauthierpiarrette/highball), whose open notes helped pin down the Steam window problem. None of these engines are bundled in this repo: DropExe downloads them from their own releases on first use.
 
+## Support Wine
+
+DropExe wouldn't exist without Wine. It's free, but making Wine isn't. [CodeWeavers](https://www.codeweavers.com/crossover), who make CrossOver, say their developers make about two thirds of Wine's code changes. If DropExe is useful to you, please consider:
+
+- [Buying CrossOver](https://www.codeweavers.com/crossover), which helps fund that work
+- [Donating to Wine](https://www.winehq.org/donate)
+
+DropExe isn't affiliated with CodeWeavers or the Wine project, and earns nothing from these links.
+
 ## Develop
 
 ```sh
