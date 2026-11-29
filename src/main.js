@@ -435,6 +435,9 @@ ipcMain.handle('fix', async (e, id) => {
   const item = library.get(id);
   if (!item) return { ok: false, error: 'That game is no longer in DropExe.' };
   if (fixing) return { ok: false, error: 'DropExe is still finishing the last try. Give it a few seconds.' };
+  // Each try restarts the whole Windows drive, so never do that while another game is open on it.
+  const open = [...running].find(([rid, r]) => rid !== id && r.bottle === item.bottle && library.get(rid)?.kind !== 'store');
+  if (open) return { ok: false, error: `Close ${library.get(open[0])?.name || 'the other game'} first. Make it run restarts the Windows drive it's on.` };
   fixing = { id, cancelled: false };
   const steps = fixer.STEPS;
   try {

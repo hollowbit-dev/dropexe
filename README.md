@@ -5,7 +5,7 @@
 <h1 align="center">DropExe</h1>
 
 <p align="center"><b>Windows games on your Mac. Free.</b></p>
-<p align="center">A free alternative to CrossOver, for Apple Silicon Macs.</p>
+<p align="center">An easy way to play Windows games on your Apple Silicon Mac, built on Wine.</p>
 
 <p align="center">
   <a href="https://github.com/hollowbit-dev/dropexe/releases/latest"><img src="https://img.shields.io/github/v/release/hollowbit-dev/dropexe?style=flat-square&label=release&color=7b8cff" alt="Latest release"></a>
