@@ -120,7 +120,7 @@ function renderShelf(newId) {
 }
 
 function applyTint(it) {
-  document.documentElement.style.setProperty('--tint', it._tint || colorOf(it));
+  document.documentElement.style.setProperty('--tint', it._tint || tintCache.get(it.id) || colorOf(it));
 }
 
 const fmtTime = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${(m / 60).toFixed(m < 600 ? 1 : 0)} h`; };
@@ -146,7 +146,7 @@ function select(id, scroll) {
   const title = $('#hero-title');
   const logo = $('#hero-logo');
   const logoUrl = it.art?.logo ? fileUrl(it.art.logo) : '';
-  if (changed || title.textContent !== it.name) {
+  if (title.contentEditable !== 'plaintext-only' && (changed || title.textContent !== it.name)) {
     title.textContent = it.name;
     // Steam games show their real logo; the title stays for screen readers.
     title.classList.toggle('sr', !!logoUrl);
@@ -326,11 +326,16 @@ const fmtBytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `$
 async function openRemove(it) {
   $('#remove-title').textContent = `Remove ${it.name}?`;
   $('#remove-text').textContent = it.kind === 'store' ? `${it.name} leaves your library.` : it.mac ? 'It leaves DropExe. The game itself stays on your Mac.'
-    : /^steam|epic/.test(it.source || '') ? `It leaves DropExe. To delete the game itself, uninstall it in ${it.source === 'epic' ? 'Epic Games' : 'Steam'}.` : 'It leaves your library.';
+    : /^steam|epic/.test(it.source || '') ? `It leaves DropExe, and Find my games can bring it back. To delete the game itself, uninstall it in ${it.source === 'epic' ? 'Epic Games' : 'Steam'}.` : 'It leaves your library.';
   const row = $('#remove-files-row'); row.hidden = true; $('#remove-files').checked = false;
   $('#remove-sheet').hidden = false;
-  $('#remove-ok').focus();
-  const info = await dx.removeInfo(it.id);
+  $('#remove-cancel').focus();
+  // Until this game's details are in, the button must not act (it would still belong to the last game).
+  const ok = $('#remove-ok'); ok.disabled = true; ok.onclick = null;
+  const mine = openRemove.n = (openRemove.n || 0) + 1;
+  const info = await dx.removeInfo(it.id).catch(() => ({ canDelete: false }));
+  if (mine !== openRemove.n) return; // another game's sheet was opened meanwhile
+  ok.disabled = false;
   if (info.canDelete) {
     row.hidden = false;
     $('#remove-files-label').textContent = `Also move ${fmtBytes(info.bytes)} to the Trash`;
@@ -340,6 +345,8 @@ async function openRemove(it) {
     $('#remove-sheet').hidden = true;
     const files = !row.hidden && $('#remove-files').checked;
     const r = await dx.remove(it.id, files);
+    S.stores = (await dx.state()).stores; // a removed store can be got again
+    if (S.tab === 'stores') renderStores();
     if (r.ok === false) toast(r.error, 'error');
     else toast(r.trashed ? `${it.name} removed, and ${fmtBytes(info.bytes)} moved to the Trash.` : `${it.name} removed.`);
   };
@@ -384,9 +391,13 @@ async function findGames() {
   const sheet = $('#import-sheet'), list = $('#import-list'), ok = $('#import-ok');
   sheet.hidden = false; ok.disabled = true; list.replaceChildren();
   $('#import-text').textContent = 'Looking through Steam and your Downloads, Desktop and Documents…';
-  const r = await dx.scanGames();
+  const mine = findGames.n = (findGames.n || 0) + 1;
+  let r;
+  try { r = await dx.scanGames(); } catch { if (mine === findGames.n) $('#import-text').textContent = "That didn't work. Close this and try again."; return; }
+  if (mine !== findGames.n) return;
   const groups = [
     ['steam', 'From Steam', r.steam.filter((g) => !g.have), (g) => `${g.mac ? 'Mac version' : 'Windows version'}${g.installed ? '' : ', not installed'}`, (g) => g.art?.cover || g.art?.header],
+    ['hidden', 'Removed earlier', r.hidden || [], (g) => (g.source === 'epic' ? 'Epic Games' : 'Steam, Windows version'), (g) => g.art?.cover],
     ['exes', 'Windows games in your folders', r.exes, (g) => g.loose || g.installer ? 'Looks like an installer or a lone download, so not ticked' : g.path.replace(/^\/Users\/[^/]+/, '~'), () => null],
     ['macGames', 'Mac games', r.macGames.filter((g) => !g.have), (g) => (g.tool ? 'Launcher or emulator, so not ticked' : 'Mac app'), () => null],
   ];
@@ -402,7 +413,7 @@ async function findGames() {
       l.innerHTML = `<input type="checkbox"><span class="import-pic"></span><span class="import-txt"><b></b><small></small></span>`;
       if (pic) { const im = new Image(); im.src = fileUrl(pic); im.alt = ''; $('.import-pic', l).append(im); } else $('.import-pic', l).textContent = g.name[0];
       $('b', l).textContent = g.name; $('small', l).textContent = sub(g);
-      const box = $('input', l); box.checked = !(g.loose || g.installer || g.tool); box.dataset.key = key; box._g = g;
+      const box = $('input', l); box.checked = !(g.loose || g.installer || g.tool || key === 'hidden'); box.dataset.key = key; box._g = g;
       grid.append(l); total++;
     }
     list.append(h, grid);
@@ -411,10 +422,11 @@ async function findGames() {
   list.onchange = count; count();
   $('#import-text').textContent = total ? 'Untick anything you don\'t want. Windows-only Steam games play through DropExe\'s own Steam.' : 'No new games found. Drag a game\'s .exe onto the window to add it.';
   ok.onclick = async () => {
-    const pick = { steam: [], exes: [], macGames: [] };
+    const pick = { steam: [], exes: [], macGames: [], hidden: [] };
     for (const b of $$('input:checked', list)) pick[b.dataset.key].push(b._g);
     ok.disabled = true; ok.textContent = 'Adding…';
-    const res = await dx.importGames(pick);
+    let res;
+    try { res = await dx.importGames(pick); } catch { toast("Some games couldn't be added. Try again.", 'error'); count(); return; }
     sheet.hidden = true;
     S.sel = res.added[0] || S.sel;
     await reload(res.added[0]);
@@ -439,7 +451,7 @@ function openFix(it) {
   $('#fix-ask').hidden = true;
   $('#fix-close').textContent = 'Stop trying';
   $('#fix-sheet').hidden = false;
-  dx.fix(it.id);
+  dx.fix(it.id).then((r) => { if (r?.error) onFix({ id: it.id, state: 'error', error: r.error }); });
 }
 const FIX_TEXT = { trying: 'Trying', prep: 'Installing', crashed: 'Closed by itself', nothing: "Didn't open", ask: 'Stayed open', fixed: 'Works', cancelled: '', skipped: 'Not turned on' };
 function onFix(f) {
@@ -450,6 +462,13 @@ function onFix(f) {
       $('#fix-text').textContent = 'Nothing on the list got it running. Some games need parts of Windows that no Mac tool can copy yet, often anti-cheat or DirectX 12.';
       $('#fix-close').textContent = 'Close';
     } else $('#fix-sheet').hidden = true;
+    return;
+  }
+  if (f.state === 'error') {
+    $('#fix-ask').hidden = true;
+    $$('#fix-steps li.trying').forEach((x) => { x.className = 'bad'; $('.st', x).textContent = 'Stopped'; });
+    $('#fix-text').textContent = f.error;
+    $('#fix-close').textContent = 'Close';
     return;
   }
   const li = $(`#fix-steps li[data-step="${f.step}"]`);
@@ -527,9 +546,12 @@ $('#menu').addEventListener('click', async (e) => {
 });
 function renameInline(it) {
   const t = $('#hero-title');
+  // Games with a logo hide the text title: show it while renaming.
+  t.classList.remove('sr'); $('#hero-logo').hidden = true;
+  const back = () => { const now = S.items.find((i) => i.id === S.sel); if (now?.art?.logo) { t.classList.add('sr'); $('#hero-logo').hidden = false; } };
   t.contentEditable = 'plaintext-only'; t.focus();
   document.getSelection().selectAllChildren(t);
-  const done = (save) => { t.contentEditable = 'false'; t.onkeydown = t.onblur = null; if (save) dx.rename(it.id, t.textContent); else t.textContent = it.name; };
+  const done = (save) => { t.contentEditable = 'false'; t.onkeydown = t.onblur = null; if (save) dx.rename(it.id, t.textContent); else t.textContent = it.name; back(); };
   t.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); done(true); } if (e.key === 'Escape') done(false); };
   t.onblur = () => done(true);
 }
@@ -605,10 +627,10 @@ $('#wine-crossover').onclick = () => window.open('https://www.codeweavers.com/cr
 $('#wine-donate').onclick = () => window.open('https://www.winehq.org/donate');
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.isContentEditable || !$('#fix-sheet').hidden || !$('#pick-sheet').hidden || !$('#import-sheet').hidden) return;
+  if (e.target.isContentEditable || !$('#fix-sheet').hidden || !$('#pick-sheet').hidden || !$('#import-sheet').hidden || !$('#gptk-sheet').hidden) return;
   if (!$('#wine-sheet').hidden) { if (e.key === 'Escape') $('#wine-close').click(); return; }
   if (e.key === 'Escape') { $('#menu').hidden = true; $('#log-sheet').hidden = true; $('#remove-sheet').hidden = true; if (!$('#pad-sheet').hidden) $('#pad-close').click(); }
-  if (S.tab !== 'library' || !$('#menu').hidden) return;
+  if (S.tab !== 'library' || !$('#menu').hidden || $('.sheet:not([hidden])')) return;
   const list = ordered(); const i = list.findIndex((x) => x.id === S.sel);
   if (e.key === 'ArrowRight' && i < list.length - 1) { e.preventDefault(); select(list[i + 1].id, true); }
   if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); select(list[i - 1].id, true); }
@@ -620,7 +642,8 @@ document.addEventListener('keydown', (e) => {
   Object.assign(S, { items: st.items, stores: st.stores, steps: st.steps, engine: st.engine, gptk: st.gptk });
   $('#ver').textContent = st.version;
   if (!st.engine.installed) setup();
-  if (st.engine.installed) S.items = await dx.refresh();
+  // A refresh that fails still shows the library as it was.
+  if (st.engine.installed) S.items = await dx.refresh().catch(() => st.items);
   renderShelf();
 })();
 window.__dragUi = (on, bad) => dragUi(on, bad); // used by test/shots.mjs

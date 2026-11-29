@@ -9,8 +9,17 @@ const { promisify } = require('util');
 const run = promisify(execFile);
 
 const DIR = path.join(os.homedir(), 'Applications', 'DropExe');
-const safe = (n) => n.replace(/[/:\\]/g, '-').replace(/^\.+/, '').slice(0, 60).trim() || 'Windows app';
-const appPath = (item) => path.join(DIR, `${safe(item.name)}.app`);
+const safe = (n) => n.replace(/[\x00-\x1f]+/g, ' ').replace(/[/:\\]/g, '-').replace(/^\.+/, '').slice(0, 60).trim() || 'Windows app';
+const bundleId = (item) => `dev.hollowbit.dropexe.game.${item.id.replace(/[^a-zA-Z0-9.-]/g, '-')}`;
+const plistOf = (app) => { try { return fs.readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8'); } catch { return ''; } };
+const isOurs = (item, app) => plistOf(app).includes(`<string>${bundleId(item)}</string>`);
+// Two games can share a name: the second one gets a number, and neither touches the other's app.
+function appPath(item) {
+  for (let n = 1; ; n++) {
+    const app = path.join(DIR, `${safe(item.name)}${n > 1 ? ` ${n}` : ''}.app`);
+    if (!fs.existsSync(app) || isOurs(item, app)) return app;
+  }
+}
 
 // Square icon from the cover art: crop the middle, round corners like macOS icons.
 async function makeIcns(src, outIcns, tmp) {
@@ -36,11 +45,11 @@ async function create(item) {
   await fsp.mkdir(path.join(c, 'MacOS'), { recursive: true });
   await fsp.mkdir(path.join(c, 'Resources'), { recursive: true });
   const exe = path.join(c, 'MacOS', 'launch');
-  await fsp.writeFile(exe, `#!/bin/sh\n# Made by DropExe. Opens "${item.name.replace(/"/g, '')}" in DropExe.\nexec /usr/bin/open "dropexe://play/${encodeURIComponent(item.id)}"\n`);
+  await fsp.writeFile(exe, `#!/bin/sh\n# Made by DropExe. Opens "${safe(item.name).replace(/"/g, '')}" in DropExe.\nexec /usr/bin/open "dropexe://play/${encodeURIComponent(item.id)}"\n`);
   await fsp.chmod(exe, 0o755);
   let icon = '';
-  const art = item.art?.cover;
-  if (art && fs.existsSync(art)) {
+  const art = [item.art?.cover, item.art?.icon].find((p) => p && fs.existsSync(p));
+  if (art) {
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'dropexe-icon-'));
     try { await makeIcns(art, path.join(c, 'Resources', 'icon.icns'), tmp); icon = '<key>CFBundleIconFile</key><string>icon</string>'; } catch { /* no icon, still works */ }
     await fsp.rm(tmp, { recursive: true, force: true });
@@ -51,7 +60,7 @@ async function create(item) {
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>${esc(item.name)}</string>
 <key>CFBundleDisplayName</key><string>${esc(item.name)}</string>
-<key>CFBundleIdentifier</key><string>dev.hollowbit.dropexe.game.${item.id.replace(/[^a-zA-Z0-9.-]/g, '-')}</string>
+<key>CFBundleIdentifier</key><string>${bundleId(item)}</string>
 <key>CFBundleExecutable</key><string>launch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
@@ -64,7 +73,7 @@ ${icon}
   return app;
 }
 
-const has = (item) => fs.existsSync(appPath(item));
-async function removeApp(item) { await fsp.rm(appPath(item), { recursive: true, force: true }); }
+const has = (item) => isOurs(item, appPath(item));
+async function removeApp(item) { if (has(item)) await fsp.rm(appPath(item), { recursive: true, force: true }); }
 
 module.exports = { create, has, removeApp, appPath, DIR };

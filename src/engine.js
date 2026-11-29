@@ -75,6 +75,11 @@ function installRosetta() {
 
 const { download } = require('./net');
 
+async function cleanDownloads() {
+  for (const k of Object.keys(SOURCES)) await fsp.rm(path.join(dirs().downloads, path.basename(SOURCES[k].url)), { force: true });
+  throw new Error("The engine download couldn't be unpacked.");
+}
+
 // Set up the whole engine. onStep({ step, progress }) drives the first-run screen.
 async function install(onStep) {
   const d = dirs();
@@ -94,14 +99,15 @@ async function install(onStep) {
   const tmp = path.join(d.engine, 'tmp');
   await fsp.rm(tmp, { recursive: true, force: true });
   await fsp.mkdir(tmp, { recursive: true });
-  await run('/usr/bin/tar', ['xf', path.join(d.downloads, path.basename(SOURCES.wine.url)), '-C', tmp]);
+  // A damaged download must not be reused by the next try.
+  await run('/usr/bin/tar', ['xf', path.join(d.downloads, path.basename(SOURCES.wine.url)), '-C', tmp]).catch((e) => cleanDownloads(e));
   const app = (await fsp.readdir(tmp)).find((n) => n.endsWith('.app'));
   await fsp.rm(d.wine, { recursive: true, force: true });
   await fsp.rename(path.join(tmp, app, 'Contents', 'Resources', 'wine'), d.wine);
   // DXMT variant: a copy-on-write clone (costs no disk space on APFS) with DXMT's builtin dlls swapped in.
   await fsp.rm(d.wineDxmt, { recursive: true, force: true });
   await run('/bin/cp', ['-c', '-R', d.wine, d.wineDxmt]).catch(() => run('/bin/cp', ['-R', d.wine, d.wineDxmt]));
-  await run('/usr/bin/tar', ['xzf', path.join(d.downloads, path.basename(SOURCES.dxmt.url)), '-C', tmp]);
+  await run('/usr/bin/tar', ['xzf', path.join(d.downloads, path.basename(SOURCES.dxmt.url)), '-C', tmp]).catch((e) => cleanDownloads(e));
   const dx = path.join(tmp, `v${SOURCES.dxmt.version}`);
   for (const arch of ['x86_64-windows', 'i386-windows', 'x86_64-unix']) {
     const src = path.join(dx, arch);
@@ -110,7 +116,7 @@ async function install(onStep) {
   }
   // DXVK: kept aside, copied into a bottle only when that bottle uses it.
   await fsp.rm(d.dxvk, { recursive: true, force: true });
-  await run('/usr/bin/tar', ['xzf', path.join(d.downloads, path.basename(SOURCES.dxvk.url)), '-C', tmp]);
+  await run('/usr/bin/tar', ['xzf', path.join(d.downloads, path.basename(SOURCES.dxvk.url)), '-C', tmp]).catch((e) => cleanDownloads(e));
   const dv = (await fsp.readdir(tmp)).find((n) => n.startsWith('dxvk'));
   await fsp.rename(path.join(tmp, dv), d.dxvk);
   await fsp.rm(tmp, { recursive: true, force: true });
@@ -133,8 +139,10 @@ async function ensureWine10(onProgress = () => {}) {
   const tmp = path.join(d.engine, 'tmp10');
   await fsp.rm(tmp, { recursive: true, force: true });
   await fsp.mkdir(tmp, { recursive: true });
-  await run('/usr/bin/tar', ['xf', eng, '-C', tmp]);
-  await run('/usr/bin/tar', ['xf', tpl, '-C', tmp]);
+  try {
+    await run('/usr/bin/tar', ['xf', eng, '-C', tmp]);
+    await run('/usr/bin/tar', ['xf', tpl, '-C', tmp]);
+  } catch { await fsp.rm(eng, { force: true }); await fsp.rm(tpl, { force: true }); throw new Error("The engine download couldn't be unpacked. Try again."); }
   await fsp.rm(d.wine10, { recursive: true, force: true });
   await fsp.rm(d.frameworks, { recursive: true, force: true });
   await fsp.rename(path.join(tmp, 'wswine.bundle'), d.wine10);
@@ -160,7 +168,7 @@ async function ensureGptk(onProgress = () => {}) {
   const tmp = path.join(d.engine, 'tmp-gptk');
   await fsp.rm(tmp, { recursive: true, force: true });
   await fsp.mkdir(tmp, { recursive: true });
-  await run('/usr/bin/tar', ['xf', file, '-C', tmp]);
+  try { await run('/usr/bin/tar', ['xf', file, '-C', tmp]); } catch { await fsp.rm(file, { force: true }); throw new Error("Apple's engine download couldn't be unpacked. Try again."); }
   const app = (await fsp.readdir(tmp)).find((n) => n.endsWith('.app'));
   if (!app) throw new Error("Apple's engine download looks broken. Try again.");
   await fsp.rm(d.gptk, { recursive: true, force: true });
@@ -262,11 +270,20 @@ async function readyForGptk(bottleId, onLog = () => {}, onProgress = () => {}) {
 }
 
 // Two Wine engines can't share a drive at the same time: their background servers clash ("version mismatch").
+// (wine and wine-dxmt are the same Wine version, so those two can share.)
 // So when a drive moves to another engine, the old engine's server is shut down first and waited for.
 const liveEngine = new Map(); // bottle -> engine folder whose wineserver may be running
+const family = (dir) => (dir === dirs().wineDxmt ? dirs().wine : dir);
+const otherEngineRunning = (dir) => new Promise((resolve) => execFile('/bin/ps', ['-axo', 'command='], { maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+  const others = [dirs().wine, dirs().wineDxmt, dirs().wine10, dirs().gptk].filter((d) => family(d) !== family(dir));
+  resolve(!!err || out.split('\n').some((l) => others.some((d) => l.startsWith(d + '/'))));
+}));
+const sameFamily = (bottleId, a, b) => family(engineDir(bottleId, a)) === family(engineDir(bottleId, b));
 async function switchEngine(bottleId, fix = {}) {
   const dir = engineDir(bottleId, fix), prev = liveEngine.get(bottleId);
-  if (prev === dir) return;
+  if (prev && family(prev) === family(dir)) return;
+  // Unknown, but nothing from another engine is running: leave any open game alone.
+  if (!prev && !(await otherEngineRunning(dir))) { liveEngine.set(bottleId, dir); return; }
   // Unknown (e.g. DropExe just restarted): stop every other engine's server on this drive, to be sure.
   const others = prev ? [prev] : [dirs().wine, dirs().wineDxmt, dirs().wine10, dirs().gptk].filter((d) => d !== dir);
   const env = { ...process.env, WINEPREFIX: bottlePath(bottleId) };
@@ -283,7 +300,7 @@ async function switchEngine(bottleId, fix = {}) {
 function runWine(bottleId, args, fix = {}, onLog = () => {}, opts = {}) {
   const started = Date.now();
   const dir = engineDir(bottleId, fix);
-  if (liveEngine.has(bottleId) && liveEngine.get(bottleId) !== dir) onLog(`[DropExe] warning: ${path.basename(dir)} started while ${path.basename(liveEngine.get(bottleId))} may still run on this drive\n`);
+  if (liveEngine.has(bottleId) && family(liveEngine.get(bottleId)) !== family(dir)) onLog(`[DropExe] warning: ${path.basename(dir)} started while ${path.basename(liveEngine.get(bottleId))} may still run on this drive\n`);
   liveEngine.set(bottleId, dir);
   const proc = spawn(wineBin(bottleId, fix), args, { env: envFor(bottleId, fix), cwd: opts.cwd || bottlePath(bottleId), detached: !!opts.detached });
   const log = (b) => onLog(b.toString());
@@ -325,4 +342,4 @@ function toWin(bottleId, unixPath) {
   return 'Z:' + unixPath.split(path.sep).join('\\');
 }
 
-module.exports = { init, dirs, status, install, ensureWine10, hasWine10, ensureGptk, readyForGptk, switchEngine, hasGptk, hasGptkSync, gptkSupported, GPTK, engineOf, ensureBottle, runWine, killBottle, prepareGraphics, bottlePath, toUnix, toWin, GRAPHICS, exists, hasRosetta, ENGINE_VERSION };
+module.exports = { init, dirs, status, install, ensureWine10, hasWine10, ensureGptk, readyForGptk, switchEngine, sameFamily, hasGptk, hasGptkSync, gptkSupported, GPTK, engineOf, ensureBottle, runWine, killBottle, prepareGraphics, bottlePath, toUnix, toWin, GRAPHICS, exists, hasRosetta, ENGINE_VERSION };

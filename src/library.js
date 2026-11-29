@@ -12,7 +12,11 @@ function init(root) {
   FILE = path.join(root, 'library.json');
   ART = path.join(root, 'art');
   fs.mkdirSync(ART, { recursive: true });
-  try { items = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { items = []; }
+  try { items = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {
+    items = [];
+    // Unreadable: keep a copy, because the next save would replace it.
+    try { if (fs.existsSync(FILE)) fs.copyFileSync(FILE, path.join(root, `library-unreadable-${Date.now()}.json`)); } catch { /* read-only disk */ }
+  }
 }
 function save() {
   const tmp = FILE + '.tmp';
@@ -29,6 +33,14 @@ function upsert(item) {
 }
 function remove(id) { items = items.filter((i) => i.id !== id); save(); }
 const newId = (prefix) => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
+
+// Games the user removed from DropExe but that are still installed in their store: scans must not bring them back.
+// They return with Find my games, or by installing them again. { id, name }
+const hiddenList = () => require('./settings').get().hidden || [];
+const isHidden = (id) => hiddenList().some((h) => h.id === id);
+function hide(item) { if (!isHidden(item.id)) require('./settings').set({ hidden: [...hiddenList(), { id: item.id, name: item.name, source: item.source, art: { cover: item.art?.cover } }] }); }
+function unhide(test) { const keep = hiddenList().filter((h) => !test(h)); if (keep.length !== hiddenList().length) require('./settings').set({ hidden: keep }); }
+const unhideGone = (prefix, seen) => unhide((h) => h.id.startsWith(prefix) && !seen.has(h.id));
 
 // ------------------------------------------------------------------ art
 // Steam's public CDN has cover (600x900) and hero (wide) art for every Steam game.
@@ -64,7 +76,9 @@ async function cacheArt(item) {
       if (k === 'cover' && urls.header) { try { art[k] = await fetchTo(urls.header, file); art.coverIsWide = true; } catch { /* none */ } }
     }
   }
-  return upsert({ id: item.id, art });
+  const now = get(item.id);
+  if (!now) return item; // removed while its art was downloading
+  return upsert({ id: item.id, art: { ...(now.art || {}), ...art } }); // keep an icon found meanwhile
 }
 
 // Find Steam art for a game that isn't from Steam, by its name. Only the name is sent.
@@ -95,23 +109,30 @@ async function scanSteam() {
   const store = get('store-steam');
   if (!store) return [];
   const apps = path.join(engine.bottlePath('steam'), 'drive_c', 'Program Files (x86)', 'Steam', 'steamapps');
+  const seen = new Set();
   let files = [];
   try { files = (await fsp.readdir(apps)).filter((f) => /^appmanifest_\d+\.acf$/.test(f)); } catch { return []; }
   const found = [];
   for (const f of files) {
-    const m = parseVdf(await fsp.readFile(path.join(apps, f), 'utf8'));
-    if (!m.appid || SKIP_STEAM.has(m.appid)) continue;
+    // Steam rewrites these files while it works; an unreadable one keeps its game as it was.
+    let m = {};
+    try { m = parseVdf(await fsp.readFile(path.join(apps, f), 'utf8')); } catch { /* being rewritten */ }
+    if (!m.appid) { const had = get(`steam-${/\d+/.exec(f)[0]}`); if (had) found.push(had); continue; }
+    if (SKIP_STEAM.has(m.appid)) continue;
     // StateFlags 4 = fully installed
     const installed = (Number(m.StateFlags) & 4) === 4;
     const id = `steam-${m.appid}`;
+    seen.add(id);
+    if (isHidden(id)) continue; // the user removed it from DropExe
     const prev = get(id);
     found.push(upsert({
-      id, kind: 'game', source: 'steam', name: m.name || prev?.name || `Steam game ${m.appid}`, bottle: 'steam',
+      id, kind: 'game', source: 'steam', name: (prev?.renamed && prev.name) || m.name || prev?.name || `Steam game ${m.appid}`, bottle: 'steam',
       steamAppId: m.appid, installdir: m.installdir, installing: !installed, notInstalled: false,
       exe: store.exe, args: [...store.args, '-silent', '-applaunch', m.appid],
       fix: prev?.fix || { graphics: 'dxmt' },
     }));
   }
+  unhideGone('steam-', seen);
   // Games uninstalled from inside Steam leave the library too.
   for (const it of items.filter((i) => i.source === 'steam' && !found.find((f) => f.id === i.id))) {
     if (it.imported) upsert({ id: it.id, notInstalled: true }); else remove(it.id);
@@ -130,9 +151,10 @@ async function scanEpic() {
     let m; try { m = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8')); } catch { continue; }
     if (!m.AppName || !m.LaunchExecutable) continue;
     const id = `epic-${m.AppName}`;
+    if (isHidden(id)) continue;
     const prev = get(id);
     found.push(upsert({
-      id, kind: 'game', source: 'epic', name: m.DisplayName || m.AppName, bottle: 'epic',
+      id, kind: 'game', source: 'epic', name: (prev?.renamed && prev.name) || m.DisplayName || m.AppName, bottle: 'epic',
       exe: `${m.InstallLocation}\\${m.LaunchExecutable}`.replace(/\//g, '\\'),
       args: (m.LaunchCommand || '').split(' ').filter(Boolean),
       fix: prev?.fix || { graphics: 'dxvk' }, // Epic's own launcher crashed on Metal and ran on Vulkan
@@ -189,4 +211,4 @@ function prettyName(file) {
 }
 const looksLikeInstaller = (file) => /\.msi$/i.test(file) || /(setup|install|installer|_inst)\b/i.test(path.basename(file)) || /^setup/i.test(path.basename(file));
 
-module.exports = { init, all, get, upsert, remove, newId, cacheArt, findArtByName, steamArt, scanSteam, scanEpic, listExes, prettyName, nameFor, looksLikeInstaller };
+module.exports = { hide, unhide, hiddenList, init, all, get, upsert, remove, newId, cacheArt, findArtByName, steamArt, scanSteam, scanEpic, listExes, prettyName, nameFor, looksLikeInstaller };

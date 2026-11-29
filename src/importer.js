@@ -31,23 +31,28 @@ function parseVdf(text) {
 }
 const find = (o, k) => { if (!o || typeof o !== 'object') return null; for (const [kk, v] of Object.entries(o)) { if (kk.toLowerCase() === k.toLowerCase()) return v; } return null; };
 
-async function steamAppInfo(ids) {
+async function steamAppInfo(ids, online) {
   const cache = readJson(CACHE, {});
+  if (!online) return cache;
   const { net } = require('electron');
   const todo = ids.filter((id) => !cache[id]);
   // One at a time, politely; results are cached so this only happens once per game.
+  let misses = 0;
   for (const id of todo) {
     try {
-      const r = await net.fetch(`https://store.steampowered.com/api/appdetails?appids=${id}&filters=basic,platforms`);
+      const r = await net.fetch(`https://store.steampowered.com/api/appdetails?appids=${id}&filters=basic,platforms`, { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(String(r.status)); // Steam is rate-limiting: try next time
       const j = (await r.json())[id];
       cache[id] = j?.success ? { name: j.data.name, type: j.data.type, mac: !!j.data.platforms?.mac, windows: !!j.data.platforms?.windows } : { missing: true };
-    } catch { /* offline: try next time */ }
+      misses = 0;
+    } catch { if (++misses >= 3) break; /* offline: try next time */ }
   }
   fs.writeFileSync(CACHE, JSON.stringify(cache));
   return cache;
 }
 
-async function scanMacSteam() {
+// online: also look up games DropExe hasn't seen before. Routine refreshes don't, so they work offline and fast.
+async function scanMacSteam(online = true) {
   if (!fs.existsSync(MAC_STEAM)) return [];
   const ids = new Set();
   const installed = new Map(); // appid -> { name, installdir }
@@ -72,7 +77,7 @@ async function scanMacSteam() {
       for (const [id, v] of Object.entries(apps)) if (/^\d+$/.test(id) && Number(id) > 10) ids.add(id);
     }
   } catch { /* not signed in */ }
-  const info = await steamAppInfo([...ids]);
+  const info = await steamAppInfo([...ids], online);
   const out = [];
   for (const id of ids) {
     const i = info[id] || {};

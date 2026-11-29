@@ -65,8 +65,9 @@ app.whenReady().then(() => {
   create();
   const u = process.argv.find((a) => a.startsWith('dropexe://'));
   if (u) handleUrl(u);
-  win.webContents.once('did-finish-load', () => { if (pendingFiles.length) setTimeout(() => send('open-files', pendingFiles.splice(0)), 800); if (pendingUrl) { const id = pendingUrl; pendingUrl = null; play(id).catch(() => {}); } });
+  win.webContents.once('did-finish-load', () => { if (pendingFiles.length) setTimeout(() => send('open-files', pendingFiles.splice(0)), 800); if (pendingUrl) { const id = pendingUrl; pendingUrl = null; setTimeout(() => play(id).catch((e) => send('toast', { kind: 'error', text: e.message })), 800); } });
   startWatcher();
+  if (!DEMO) updates.schedule();
 });
 app.on('window-all-closed', () => app.quit());
 
@@ -151,8 +152,8 @@ ipcMain.handle('add-store', async (e, storeId) => {
     const exe = engine.toUnix(s.id, s.exe);
     if (!(await engine.exists(exe))) {
       const file = path.join(engine.dirs().downloads, s.installer.file);
-      job(id, `Downloading ${s.name}`, 0.15);
-      await download(s.installer.url, file, (f) => job(id, `Downloading ${s.name}`, 0.15 + f * 0.35));
+      job(id, `Downloading ${s.name}`, 0.35);
+      await download(s.installer.url, file, (f) => job(id, `Downloading ${s.name}`, 0.35 + f * 0.25));
       job(id, s.installer.args?.includes('/S') || s.installer.msi ? `Installing ${s.name}` : `Finish the ${s.name} installer`, 0.6);
       const args = s.installer.msi ? ['msiexec', '/i', file, '/qn'] : [file, ...(s.installer.args || [])];
       await engine.runWine(s.id, args, { graphics: 'wined3d', overrides: s.installer.overrides }, log).done;
@@ -161,6 +162,7 @@ ipcMain.handle('add-store', async (e, storeId) => {
     // Some installers start the store and return early; give them a moment to finish writing files.
     for (let i = 0; i < 30 && !(await engine.exists(exe)); i++) await new Promise((r) => setTimeout(r, 1000));
     if (!(await engine.exists(exe))) throw new Error(`${s.name} didn't finish installing. Try again, and if its installer opens, click through it.`);
+    library.unhide((h) => h.id.startsWith(`${s.id}-`));
     library.upsert({ id, kind: 'store', storeId: s.id, name: s.name, bottle: s.id, exe: s.exe, args: s.args, fix: s.fix, color: s.color, engine: s.engine || 'wine11' });
     await iconFor(library.get(id)).catch(() => {});
     jobDone(id);
@@ -195,7 +197,7 @@ async function addProgram(file, bottle, nameHint) {
   await engine.ensureBottle(bottle, () => {});
   const name = nameHint || library.nameFor(file);
   const winPath = engine.toWin(bottle, file);
-  const existing = library.all().find((i) => i.exe === winPath);
+  const existing = library.all().find((i) => i.exe === winPath && i.bottle === bottle);
   if (existing) return { file, ok: true, id: existing.id, existed: true };
   const item = library.upsert({ id: library.newId('app'), kind: 'game', source: 'drop', name, bottle, exe: winPath, args: [], fix: { graphics: 'dxmt' } });
   art(item);
@@ -275,6 +277,12 @@ const running = new Map(); // id -> { token, startedAt, seen, bottle }
 function allProcs() {
   return new Promise((resolve) => execFile('/bin/ps', ['-axo', 'command='], { maxBuffer: 8 * 1024 * 1024 }, (err, out) => resolve(err ? [] : out.split('\n'))));
 }
+const procTable = async () => (await new Promise((resolve) => execFile('/bin/ps', ['-axo', 'pid=,command='], { maxBuffer: 8 * 1024 * 1024 }, (err, out) => resolve(err ? [] : out.split('\n')))))
+  .map((l) => /^\s*(\d+) (.*)$/.exec(l)).filter(Boolean).map((m) => ({ pid: Number(m[1]), cmd: m[2] }));
+const killPids = (pids) => { for (const p of pids) try { process.kill(p, 'SIGTERM'); } catch { /* already gone */ } };
+// The program's own path is the first thing on its command line.
+const exeOf = (c) => { const i = c.indexOf('.exe'); return i < 0 ? c : c.slice(0, i + 4); };
+const isGameProc = (token, c) => /^[a-z]:\\/.test(c) && (token.endsWith('.exe') ? exeOf(c).endsWith('\\' + token) : c.includes(token));
 // Only Windows processes (their command starts with a drive letter); never our own Mac-side wine launcher.
 // Apple's engine shows them as ".../wine64-preloader C:\..." instead, so that prefix is cut off first.
 const winCmd = (l) => l.replace(/^\/.*\/wine(64)?-preloader /, '');
@@ -298,6 +306,11 @@ async function launch(item, fix) {
     if (!gptkReady()) throw new Error("Turn on Apple's DirectX 12 engine first: ••• menu, Graphics: Apple D3DMetal.");
   }
   await engine.ensureBottle(item.bottle, log, want);
+  // Moving the drive to another engine closes what's running on it, so never do that behind the user's back.
+  for (const [rid, r] of running) {
+    if (rid === item.id || r.bottle !== item.bottle || !r.fix || engine.sameFamily(item.bottle, r.fix, fix)) continue;
+    throw new Error(`Close ${library.get(rid)?.name || 'the other game'} first. It uses a different engine, so the two can't be open together.`);
+  }
   await engine.switchEngine(item.bottle, fix);
   if (fix.graphics === 'd3dmetal') { await engine.readyForGptk(item.bottle, log, (f) => job(item.id, "Setting up Apple's engine (first time only)", f)); jobDone(item.id); }
   await fixer.applyFix(item.bottle, fix, log);
@@ -307,7 +320,7 @@ async function launch(item, fix) {
   const cwd = m ? engine.toUnix(item.bottle, m[1]) : undefined;
   log(`\n--- ${new Date().toISOString()} launching with ${JSON.stringify(fix)}\n`);
   const r = engine.runWine(item.bottle, args, fix, log, { cwd: cwd && fs.existsSync(cwd) ? cwd : undefined });
-  running.set(item.id, { token: tokenFor(item), startedAt: Date.now(), seen: false, bottle: item.bottle, proc: r.proc });
+  running.set(item.id, { token: tokenFor(item), startedAt: Date.now(), seen: false, bottle: item.bottle, proc: r.proc, fix, steam: item.source === 'steam' });
   library.upsert({ id: item.id, lastPlayed: Date.now() });
   pushLibrary();
   return r;
@@ -338,13 +351,25 @@ ipcMain.handle('stop', async (e, id) => {
     // Ask the game to quit like Cmd-Q would.
     const r = running.get(id);
     if (item.appPath) spawn('/usr/bin/osascript', ['-e', `tell application ${JSON.stringify(item.appPath)} to quit`]);
-    else if (r?.token) spawn('/usr/bin/pkill', ['-f', r.token]);
+    else if (r?.token) killPids((await procTable()).filter((p) => p.cmd.toLowerCase().startsWith(r.token)).map((p) => p.pid));
     finish(id);
     return;
   }
-  await engine.killBottle(item.bottle);
-  for (const [rid, r] of running) if (r.bottle === item.bottle) finish(rid);
+  await stopItem(id, item);
 });
+// Stop one game. Other games open on the same Windows drive keep running; if it's the only one, the whole drive stops.
+async function stopItem(id, item) {
+  const r = running.get(id);
+  const others = [...running].some(([rid, x]) => rid !== id && x.bottle === item.bottle);
+  if (others && r) {
+    const pids = (await procTable()).filter((p) => isGameProc(r.token, winCmd(p.cmd).toLowerCase())).map((p) => p.pid);
+    // Two copies of the same program can't be told apart, so only stop by process when the name is this game's alone.
+    const shared = [...running].some(([rid, x]) => rid !== id && x.token === r.token);
+    if (!shared) { killPids(pids); finish(id); return; }
+  }
+  await engine.killBottle(item.bottle);
+  for (const [rid, x] of running) if (x.bottle === item.bottle) finish(rid);
+}
 
 function finish(id) {
   const r = running.get(id);
@@ -384,17 +409,18 @@ function startWatcher() {
     if (!running.size) return;
     const every = (await allProcs()).map((c) => winCmd(c).toLowerCase());
     const procs = every.filter((l) => /^[a-z]:\\/.test(l));
-    // The program's own path is the first thing on its command line.
-    const exeOf = (c) => { const i = c.indexOf('.exe'); return i < 0 ? c : c.slice(0, i + 4); };
+    const steamOpen = procs.some((c) => exeOf(c).endsWith('\\steam.exe'));
     for (const [id, r] of running) {
       const alive = r.mac ? (r.token && every.some((c) => c.startsWith(r.token)))
-        : procs.some((c) => (r.token.endsWith('.exe') ? exeOf(c).endsWith('\\' + r.token) : c.includes(r.token)));
+        : procs.some((c) => isGameProc(r.token, c));
       if (alive && !r.seen) { r.seen = true; r.seenAt = Date.now(); send('playing', { id }); }
       const exited = r.proc ? r.proc.exitCode !== null : true;
       if (r.seen && !alive) { finish(id); continue; }
       // Never showed up: gone after 90 s, or the starter exited and nothing is left.
       // A starter that failed (non-zero exit) is done after a few seconds; one that exited cleanly may have handed off to a child.
       const age = Date.now() - r.startedAt;
+      // Steam hands the game over and its own starter exits; it can take a while (updates, first-time setup).
+      if (r.steam && !r.seen) { if (age > 180000 || (age > 20000 && exited && !steamOpen)) finish(id); continue; }
       if (!r.seen && (age > (r.mac ? 180000 : 90000) || (!r.mac && exited && age > (r.proc.exitCode !== 0 ? 4000 : 20000)))) finish(id);
     }
   }, 2000);
@@ -407,7 +433,8 @@ ipcMain.handle('fix-answer', (e, ok) => { if (answer) answer(ok); });
 ipcMain.handle('fix-cancel', () => { if (fixing) fixing.cancelled = true; if (answer) answer(false); });
 ipcMain.handle('fix', async (e, id) => {
   const item = library.get(id);
-  if (!item || fixing) return { ok: false };
+  if (!item) return { ok: false, error: 'That game is no longer in DropExe.' };
+  if (fixing) return { ok: false, error: 'DropExe is still finishing the last try. Give it a few seconds.' };
   fixing = { id, cancelled: false };
   const steps = fixer.STEPS;
   try {
@@ -420,7 +447,8 @@ ipcMain.handle('fix', async (e, id) => {
       await engine.killBottle(item.bottle);
       for (const [rid, r] of running) if (r.bottle === item.bottle) finish(rid);
       if (step.prep) { send('fix', { id, i, n: steps.length, step: step.id, state: 'prep' }); await fixer.prep(step, item.bottle, logger(id)); }
-      await launch(item, step.fix);
+      const tryFix = { ...step.fix, ...(item.fix?.retina ? { retina: true } : {}) }; // keep the user's Retina choice
+      await launch(item, tryFix);
       const result = await observe(id);
       if (fixing.cancelled) break;
       if (result === 'stayed') {
@@ -428,7 +456,7 @@ ipcMain.handle('fix', async (e, id) => {
         const ok = await new Promise((r) => { answer = r; });
         answer = null;
         if (ok) {
-          library.upsert({ id, fix: step.fix, fixedWith: step.id });
+          library.upsert({ id, fix: tryFix, fixedWith: step.id });
           send('fix', { id, i, n: steps.length, step: step.id, state: 'fixed' });
           pushLibrary();
           return { ok: true, step: step.id };
@@ -438,7 +466,10 @@ ipcMain.handle('fix', async (e, id) => {
     await engine.killBottle(item.bottle);
     send('fix', { id, state: fixing.cancelled ? 'cancelled' : 'failed' });
     return { ok: false };
-  } finally { fixing = null; pushLibrary(); }
+  } catch (err) {
+    send('fix', { id, state: 'error', error: err.message });
+    return { ok: false, error: err.message };
+  } finally { fixing = null; answer = null; pushLibrary(); }
 });
 
 // Watch one launch: 'stayed' (open 15 s), 'crashed' (opened then closed), 'nothing' (never opened).
@@ -464,6 +495,7 @@ ipcMain.handle('scan-games', async () => {
   return {
     steam: r.steam.map((g) => ({ ...g, id: g.mac ? `msteam-${g.appid}` : `steam-${g.appid}`, have: have.has(g.mac ? `msteam-${g.appid}` : `steam-${g.appid}`) })),
     exes: r.exes.filter((x) => !library.all().some((i) => i.bottle && i.exe && engine.toUnix(i.bottle, i.exe) === x.path)),
+    hidden: library.hiddenList(),
     macGames: r.macGames.map((g) => ({ ...g, id: macId(g.path), have: have.has(macId(g.path)) })),
   };
 });
@@ -476,6 +508,12 @@ async function icnsToPng(icns, id) {
 
 ipcMain.handle('import-games', async (e, pick) => {
   const added = [];
+  if (pick.hidden?.length) {
+    const back = new Set(pick.hidden.map((h) => h.id));
+    library.unhide((h) => back.has(h.id));
+    await rescanStores();
+    for (const id of back) if (library.get(id)) added.push(id);
+  }
   for (const g of pick.steam || []) {
     const local = importer.localSteamArt(g.appid);
     const art = { cover: local.cover, hero: local.hero, logo: local.logo };
@@ -485,6 +523,7 @@ ipcMain.handle('import-games', async (e, pick) => {
       added.push(`msteam-${g.appid}`);
     } else {
       // A Windows-only game: it runs through DropExe's own Windows Steam.
+      library.unhide((h) => h.id === `steam-${g.appid}`);
       const prev = library.get(`steam-${g.appid}`);
       library.upsert({ id: `steam-${g.appid}`, kind: 'game', source: 'steam', name: g.name, bottle: 'steam', steamAppId: g.appid, exe: 'C:\\Program Files (x86)\\Steam\\steam.exe', args: ['-cef-disable-gpu-compositing', '-silent', '-applaunch', g.appid], notInstalled: prev ? prev.notInstalled : true, art: prev?.art?.cover ? prev.art : art, fix: prev?.fix || { graphics: 'dxmt' }, imported: true });
       added.push(`steam-${g.appid}`);
@@ -506,10 +545,11 @@ ipcMain.handle('import-games', async (e, pick) => {
 // ---------------------------------------------------------------- library actions
 ipcMain.handle('refresh', async () => {
   if (DEMO) return view();
-  const found = [...(await library.scanSteam()), ...(await library.scanEpic())];
+  const found = [];
+  for (const scan of [library.scanSteam, library.scanEpic]) try { found.push(...(await scan())); } catch { /* store folder busy: next refresh gets it */ }
   if (library.all().some((i) => i.source === 'steam-mac')) {
     try {
-      for (const g of await importer.scanMacSteam()) {
+      for (const g of await importer.scanMacSteam(false)) {
         const it = library.get(`msteam-${g.appid}`);
         if (it) library.upsert({ id: it.id, notInstalled: !g.installed, installdir: g.installdir || it.installdir });
       }
@@ -524,7 +564,9 @@ function filesOf(item) {
   if (!item || item.mac) return null;
   if (item.kind === 'store') return { path: engine.bottlePath(item.bottle), what: `${item.name} and every game installed in it` };
   if (item.source === 'steam' || item.source === 'epic') return null; // uninstall those inside their store
-  const m = /^C:\\(Program Files(?: \(x86\))?|users\\[^\\]+\\AppData\\(?:Local|Roaming))\\([^\\]+)\\/i.exec(item.exe || '');
+  const m = /^C:\\(Program Files(?: \(x86\))?|users\\[^\\]+\\AppData\\(?:Local\\Programs|Local|Roaming))\\([^\\]+)\\/i.exec(item.exe || '');
+  // Shared folders hold other programs too: never offer those.
+  if (m && /^(programs|common files|microsoft.*|windows.*|internet explorer|temp|packages)$/i.test(m[2])) return null;
   if (!m) return null; // a program the user dropped from their own folders: never touch it
   const dir = engine.toUnix(item.bottle, `C:\\${m[1]}\\${m[2]}`);
   // Only if no other item lives in the same folder.
@@ -540,17 +582,31 @@ ipcMain.handle('remove-info', async (e, id) => {
 ipcMain.handle('remove', async (e, id, alsoFiles) => {
   const item = library.get(id);
   if (!item) return { ok: false };
-  if (running.has(id) || item.kind === 'store') await engine.killBottle(item.bottle).catch(() => {});
+  if (item.kind === 'store') { await engine.killBottle(item.bottle).catch(() => {}); for (const [rid, r] of running) if (r.bottle === item.bottle) finish(rid); }
+  else if (running.has(id) && !item.mac) await stopItem(id, item).catch(() => {});
   const f = alsoFiles ? filesOf(item) : null;
   if (f && fs.existsSync(f.path)) {
     try { await shell.trashItem(f.path); } catch (err) { return { ok: false, error: `Couldn't move the files to the Trash: ${err.message}` }; }
   }
   const gone = item.kind === 'store' && f ? library.all().filter((i) => i.bottle === item.bottle) : [item];
   for (const it of gone) { if (macapp.has(it)) await macapp.removeApp(it); library.remove(it.id); }
+  // Still installed in its store: remember, or the next scan would put it straight back.
+  if (item.kind !== 'store' && /^(steam|epic)$/.test(item.source || '') && !item.notInstalled) library.hide(item);
   pushLibrary();
   return { ok: true, trashed: !!f };
 });
-ipcMain.handle('rename', (e, id, name) => { if (name && name.trim()) library.upsert({ id, name: name.trim().slice(0, 80) }); pushLibrary(); });
+ipcMain.handle('rename', async (e, id, name) => {
+  const item = library.get(id);
+  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (item && clean && clean !== item.name) {
+    // Its Launchpad app follows the new name.
+    const had = macapp.has(item);
+    if (had) await macapp.removeApp(item);
+    const now = library.upsert({ id, name: clean, renamed: true });
+    if (had) await macapp.create(now);
+  }
+  pushLibrary();
+});
 ipcMain.handle('mac-app', async (e, id) => {
   const item = library.get(id);
   if (!item) return { ok: false };
