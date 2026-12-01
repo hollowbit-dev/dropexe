@@ -1,7 +1,7 @@
 /* DropExe renderer: library shelf, stores, drop-to-add, Make it run. */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const S = { items: [], stores: [], steps: [], sel: null, tab: 'library', jobs: new Map(), fixing: null, engine: null, playing: new Set() };
+const S = { items: [], stores: [], steps: [], sel: null, tab: 'library', jobs: new Map(), fixing: null, engine: null, view: 'shelf', query: '', playing: new Set() };
 
 const fileUrl = (p) => (!p ? '' : /^(https?:|stores\/)/.test(p) ? p : 'file://' + p.split('/').map(encodeURIComponent).join('/'));
 const hue = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
@@ -75,10 +75,52 @@ function ordered() {
   return [...games, ...stores];
 }
 
+// Search ignores capitals, accents and punctuation; every typed word has to be in the name.
+const plain = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const words = (s) => plain(s).replace(/['’]/g, '').split(/[^\p{L}\p{N}+]+/u).filter(Boolean);
+function matches(it) {
+  const name = words(it.name).join(' '), tight = name.replace(/ /g, '');
+  return words(S.query).every((w) => name.includes(w) || tight.includes(w));
+}
+const visible = () => ordered().filter(matches);
+
+function setQuery(q, opts = {}) {
+  S.query = q;
+  if ($('#search').value !== q) $('#search').value = q;
+  $('#search-clear').hidden = !q;
+  if (opts.render !== false) applyFilter(true);
+}
+
+// Hides covers that don't match (instead of rebuilding them) so typing never flickers.
+function applyFilter(scroll) {
+  const list = visible(), ids = new Set(list.map((i) => i.id));
+  const any = S.items.length > 0, none = any && !list.length;
+  $$('#shelf .cover[data-id]').forEach((c) => { c.hidden = !ids.has(c.dataset.id); });
+  $('#empty').hidden = any;
+  $('#no-match').hidden = !none;
+  if (none) $('#no-match-title').textContent = `Nothing called “${S.query.trim()}”`;
+  $('#hero').hidden = !list.length;
+  $('.shelf-wrap').hidden = !list.length;
+  if (!none && !ids.has(S.sel)) S.sel = list[0]?.id || null;
+  if (none) { $('#menu').hidden = true; setBackdrop('', 'none'); return; }
+  if (S.sel) select(S.sel, !!scroll); else setBackdrop('');
+}
+
+function updateTools() { $('#lib-tools').hidden = S.tab !== 'library' || !S.items.length || !S.engine?.installed; }
+
+function setView(v, save) {
+  S.view = v === 'gallery' ? 'gallery' : 'shelf';
+  document.body.classList.toggle('gallery', S.view === 'gallery');
+  $$('.views button').forEach((b) => { const on = b.dataset.view === S.view; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  $('#shelf').scrollTo({ left: 0, top: 0 });
+  if (S.sel) scrollShelfTo($(`.cover[data-id="${CSS.escape(S.sel)}"]`), 'instant');
+  if (save) dx.setSettings({ libraryView: S.view });
+}
+
 function coverEl(it) {
   const b = document.createElement('button');
   b.className = 'cover'; b.dataset.id = it.id; b.setAttribute('role', 'option');
-  b.setAttribute('aria-label', it.name);
+  b.setAttribute('aria-label', it.name); b.title = it.name;
   b.style.setProperty('--c', colorOf(it));
   if (it.art?.cover) {
     const img = new Image();
@@ -107,16 +149,16 @@ function coverEl(it) {
 }
 
 function renderShelf(newId) {
-  const list = ordered();
-  $('#empty').hidden = list.length > 0;
-  $('#hero').hidden = !list.length;
-  $('.shelf-wrap').hidden = !list.length;
+  if (newId) setQuery('', { render: false }); // a game just added must be seen
   const shelf = $('#shelf');
-  shelf.replaceChildren(...list.map(coverEl));
+  // The list is rebuilt on every library update: keep the keyboard where it was.
+  const focused = document.activeElement?.closest?.('.cover')?.dataset.id;
+  shelf.replaceChildren(...ordered().map(coverEl));
   if (newId) $(`.cover[data-id="${CSS.escape(newId)}"]`)?.classList.add('new');
-  if (!list.find((i) => i.id === S.sel)) S.sel = list[0]?.id || null;
-  if (S.sel) select(S.sel, false);
-  else setBackdrop('');
+  applyFilter(false);
+  updateTools();
+  if (newId) scrollShelfTo($(`.cover[data-id="${CSS.escape(newId)}"]`));
+  if (focused) $(`.cover[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
 function applyTint(it) {
@@ -127,13 +169,19 @@ const fmtTime = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m
 const GRAPHICS = { dxmt: 'Metal graphics', dxvk: 'Vulkan graphics', wined3d: 'Classic graphics', d3dmetal: 'Apple D3DMetal' };
 
 // Scroll only the shelf (scrollIntoView would also slide the whole page sideways).
-function scrollShelfTo(c) {
+function scrollShelfTo(c, behavior = 'smooth') {
   if (!c) return;
   const shelf = $('#shelf');
+  if (S.view === 'gallery') {
+    const edge = 28, top = c.offsetTop, end = top + c.offsetHeight;
+    if (top - edge < shelf.scrollTop) shelf.scrollTo({ top: top - edge, behavior });
+    else if (end + edge > shelf.scrollTop + shelf.clientHeight) shelf.scrollTo({ top: end + edge - shelf.clientHeight, behavior });
+    return;
+  }
   const pad = parseFloat(getComputedStyle(shelf).paddingLeft);
   const left = c.offsetLeft;
-  if (left - pad < shelf.scrollLeft) shelf.scrollTo({ left: left - pad, behavior: 'smooth' });
-  else if (left + c.offsetWidth + pad > shelf.scrollLeft + shelf.clientWidth) shelf.scrollTo({ left: left + c.offsetWidth + pad - shelf.clientWidth, behavior: 'smooth' });
+  if (left - pad < shelf.scrollLeft) shelf.scrollTo({ left: left - pad, behavior });
+  else if (left + c.offsetWidth + pad > shelf.scrollLeft + shelf.clientWidth) shelf.scrollTo({ left: left + c.offsetWidth + pad - shelf.clientWidth, behavior });
 }
 
 function select(id, scroll) {
@@ -222,7 +270,7 @@ function renderStores() {
     $('.store-works', el).textContent = s.works;
     const row = $('.store-row', el);
     const btn = document.createElement('button');
-    if (s.added) { btn.className = 'btn glass'; btn.textContent = `Open ${s.name}`; btn.onclick = () => { S.sel = `store-${s.id}`; switchTab('library'); select(S.sel, true); playSel(); }; }
+    if (s.added) { btn.className = 'btn glass'; btn.textContent = `Open ${s.name}`; btn.onclick = () => { S.sel = `store-${s.id}`; setQuery(''); switchTab('library'); select(S.sel, true); playSel(); }; }
     else if (busy) { btn.className = 'btn glass'; btn.disabled = true; btn.textContent = busy.text; }
     else if (s.broken) { btn.className = 'btn glass'; btn.disabled = true; btn.textContent = 'Not available yet'; btn.title = s.broken; const why = document.createElement('p'); why.className = 'store-why'; why.textContent = s.broken; row.before(why); }
     else { btn.className = 'btn primary'; btn.textContent = `Get ${s.name}`; btn.onclick = () => addStore(s.id); }
@@ -237,7 +285,7 @@ async function addStore(id) {
   renderStores();
   const r = await dx.addStore(id);
   S.jobs.delete(`store-${id}`);
-  if (r.ok) { s.added = true; toast(`${s.name} is ready. Sign in and install games; they appear in Library.`); S.sel = r.id; }
+  if (r.ok) { s.added = true; toast(`${s.name} is ready. Sign in and install games; they appear in Library.`); setQuery('', { render: false }); S.sel = r.id; renderShelf(); }
   else toast(r.error || `Couldn't add ${s.name}.`, 'error');
   renderStores();
 }
@@ -248,8 +296,9 @@ function switchTab(tab) {
   $('#library').hidden = tab !== 'library';
   $('#stores').hidden = tab !== 'stores';
   $('.foot').hidden = tab !== 'library';
+  updateTools();
   if (tab === 'stores') { renderStores(); setBackdrop('', 'none'); }
-  else { const it = S.items.find((i) => i.id === S.sel); if (it) select(it.id, false); }
+  else applyFilter(false);
 }
 
 // ---------------------------------------------------------------- dropping files
@@ -265,7 +314,7 @@ function dragUi(on, bad) {
   if (on && !slot) {
     if (S.tab !== 'library') switchTab('library');
     slot = document.createElement('div'); slot.className = 'cover slot'; slot.innerHTML = '<span>+</span>';
-    $('#shelf').prepend(slot); $('#shelf').scrollTo({ left: 0, behavior: 'smooth' });
+    $('#shelf').prepend(slot); $('#shelf').scrollTo({ left: 0, top: 0, behavior: 'smooth' });
     requestAnimationFrame(() => requestAnimationFrame(() => slot.classList.add('open')));
   }
   if (!on && slot) { slot.classList.remove('open'); setTimeout(() => slot.remove(), 350); }
@@ -619,6 +668,15 @@ $('#mac-btn').onclick = async () => {
   if (r.ok) toast(`${it.name} is in Launchpad and Spotlight now.`);
 };
 $('#more-btn').onclick = (e) => openMenu(e.currentTarget);
+$('#search').addEventListener('input', (e) => setQuery(e.target.value));
+$('#search').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (S.query) setQuery(''); else e.target.blur(); }
+  // Enter or Down moves to the game found; Enter again plays it.
+  if ((e.key === 'Enter' || e.key === 'ArrowDown') && !e.isComposing && visible().length) { e.preventDefault(); e.stopPropagation(); $('.cover.sel')?.focus(); }
+});
+$('#search-clear').onclick = () => { setQuery(''); $('#search').focus(); };
+$('#no-match-clear').onclick = () => { setQuery(''); $('#search').focus(); };
+$$('.views button').forEach((b) => { b.onclick = () => setView(b.dataset.view, true); });
 $('#add-btn').onclick = async () => { const f = await dx.chooseFiles(); if (f.length) addFiles(f); };
 $('#by').onclick = () => window.open('https://hollowbit.dev/');
 $('#wine-btn').onclick = () => { $('#wine-sheet').hidden = false; $('#wine-close').focus(); };
@@ -630,10 +688,26 @@ document.addEventListener('keydown', (e) => {
   if (e.target.isContentEditable || !$('#fix-sheet').hidden || !$('#pick-sheet').hidden || !$('#import-sheet').hidden || !$('#gptk-sheet').hidden) return;
   if (!$('#wine-sheet').hidden) { if (e.key === 'Escape') $('#wine-close').click(); return; }
   if (e.key === 'Escape') { $('#menu').hidden = true; $('#log-sheet').hidden = true; $('#remove-sheet').hidden = true; if (!$('#pad-sheet').hidden) $('#pad-close').click(); }
+  if (e.metaKey && e.key.toLowerCase() === 'f' && S.items.length && S.engine?.installed && !$('.sheet:not([hidden])')) {
+    e.preventDefault();
+    if (S.tab !== 'library') switchTab('library');
+    $('#menu').hidden = true;
+    $('#search').focus(); $('#search').select();
+    return;
+  }
+  if (e.target.id === 'search') return; // arrows move the cursor there
   if (S.tab !== 'library' || !$('#menu').hidden || $('.sheet:not([hidden])')) return;
-  const list = ordered(); const i = list.findIndex((x) => x.id === S.sel);
-  if (e.key === 'ArrowRight' && i < list.length - 1) { e.preventDefault(); select(list[i + 1].id, true); }
-  if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); select(list[i - 1].id, true); }
+  const list = visible(); const i = list.findIndex((x) => x.id === S.sel);
+  const go = (k) => { e.preventDefault(); select(list[k].id, true); if (document.activeElement?.classList.contains('cover')) $('.cover.sel').focus({ preventScroll: true }); };
+  if (S.view === 'gallery' && i >= 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const cols = getComputedStyle($('#shelf')).gridTemplateColumns.split(' ').length;
+    const lastRow = Math.floor((list.length - 1) / cols), row = Math.floor(i / cols);
+    if (e.key === 'ArrowDown' && row < lastRow) go(Math.min(i + cols, list.length - 1));
+    else if (e.key === 'ArrowUp' && row > 0) go(i - cols);
+    else e.preventDefault();
+  }
+  if (e.key === 'ArrowRight' && i < list.length - 1) go(i + 1);
+  if (e.key === 'ArrowLeft' && i > 0) go(i - 1);
   if (e.key === 'Enter' && document.activeElement?.classList.contains('cover')) { e.preventDefault(); playSel(); }
 });
 
@@ -641,6 +715,7 @@ document.addEventListener('keydown', (e) => {
   const st = await dx.state();
   Object.assign(S, { items: st.items, stores: st.stores, steps: st.steps, engine: st.engine, gptk: st.gptk });
   $('#ver').textContent = st.version;
+  setView(st.settings?.libraryView);
   if (!st.engine.installed) setup();
   // A refresh that fails still shows the library as it was.
   if (st.engine.installed) S.items = await dx.refresh().catch(() => st.items);

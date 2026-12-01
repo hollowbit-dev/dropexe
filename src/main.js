@@ -98,7 +98,12 @@ ipcMain.handle('state', async () => ({
   demo: DEMO,
 }));
 const pushLibrary = () => send('library', view());
-ipcMain.handle('set-settings', (e, patch) => settings().set({ autoUpdate: patch.autoUpdate !== false }));
+ipcMain.handle('set-settings', (e, patch) => {
+  const p = {};
+  if ('autoUpdate' in patch) p.autoUpdate = patch.autoUpdate !== false;
+  if ('libraryView' in patch) p.libraryView = patch.libraryView === 'gallery' ? 'gallery' : 'shelf';
+  return settings().set(p);
+});
 // Apple's DirectX 12 engine: only after the user accepts Apple's licence (shown in the app, linked in full).
 const gptkReady = () => !!settings().get().gptkAccepted && engine.hasGptkSync();
 ipcMain.handle('gptk-licence', () => shell.openExternal(engine.GPTK.licence));
