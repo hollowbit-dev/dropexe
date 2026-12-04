@@ -1,7 +1,7 @@
 {
   "name": "dropexe",
   "productName": "DropExe",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Run Windows games and apps on your Mac. Free, with one-click Steam and a Make it run button.",
   "main": "src/main.js",
   "private": true,
@@ -13,7 +13,9 @@
     "start": "electron .",
     "demo": "DROPEXE_DEMO=1 DROPEXE_USERDATA=/tmp/dropexe-demo electron .",
     "dist:mac": "electron-builder --mac --publish never",
-    "shots": "node test/marketing-shots.mjs"
+    "shots": "node test/marketing-shots.mjs",
+    "dist:publik:mac": "electron-builder --publish never -c.extraMetadata.publikEdition=true --mac -c.mac.artifactName='DropExe-${version}-mac-${arch}-publik.${ext}'",
+    "dist:publik": "electron-builder --publish never -c.extraMetadata.publikEdition=true --mac -c.mac.artifactName='DropExe-${version}-mac-${arch}-publik.${ext}'"
   },
   "devDependencies": {
     "electron": "^33.4.11",
@@ -29,7 +31,8 @@
     "files": [
       "src/**/*",
       "assets/icon.png",
-      "package.json"
+      "package.json",
+      "publik-app-token.txt"
     ],
     "protocols": [
       {

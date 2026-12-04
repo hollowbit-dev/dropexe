@@ -1,3 +1,5 @@
+// The publik edition (npm run dist:publik) opens with Sign in with publik. The normal build does not.
+const PUBLIK = require('../package.json').publikEdition === true || process.env.DROPEXE_PUBLIK === '1';
 const { app, BrowserWindow, ipcMain, shell, nativeTheme, dialog } = require('electron');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -44,7 +46,7 @@ function handleUrl(url) {
   play(id).catch((e) => send('toast', { kind: 'error', text: e.message }));
 }
 
-function create() {
+async function create() {
   nativeTheme.themeSource = 'dark';
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 980, minHeight: 640,
@@ -55,14 +57,15 @@ function create() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false },
   });
   win.once('ready-to-show', () => win.show());
+  if (PUBLIK) { win.show(); await require('./publik-gate').publikGate(win); }
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, 'renderer/index.html'));
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!process.defaultApp) app.setAsDefaultProtocolClient('dropexe');
-  create();
+  await create();
   const u = process.argv.find((a) => a.startsWith('dropexe://'));
   if (u) handleUrl(u);
   win.webContents.once('did-finish-load', () => { if (pendingFiles.length) setTimeout(() => send('open-files', pendingFiles.splice(0)), 800); if (pendingUrl) { const id = pendingUrl; pendingUrl = null; setTimeout(() => play(id).catch((e) => send('toast', { kind: 'error', text: e.message })), 800); } });
