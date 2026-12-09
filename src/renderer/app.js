@@ -613,7 +613,7 @@ async function setup() {
     $('#setup-go').hidden = true; $('#setup-bar').hidden = false;
     const r = await dx.installEngine();
     if (!r.ok) {
-      $('#setup-step').textContent = `${r.error} Check your internet and try again.`;
+      $('#setup-step').textContent = r.error;
       $('#setup-go').hidden = false; $('#setup-go').textContent = 'Try again';
       return;
     }

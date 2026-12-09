@@ -7,7 +7,12 @@ async function download(url, dest, onProgress = () => {}) {
   let err;
   const full = () => err && err.code === 'ENOSPC';
   for (let i = 0; i < 3; i++) {
-    try { return await once(url, dest, onProgress); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 2000 * (i + 1))); }
+    try { return await once(url, dest, onProgress); } catch (e) {
+      err = e;
+      // A missing file won't appear on retry, and it isn't the user's internet.
+      if (e.status === 404 || e.status === 410) throw Object.assign(new Error(`A download link on ${new URL(url).hostname} has moved. Update DropExe, or report it on GitHub.`), { gone: true });
+      await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    }
   }
   if (full()) throw new Error('Your Mac is out of disk space. Free some up and try again.');
   throw new Error(`Couldn't download ${new URL(url).hostname}. Check your internet and try again.`);
@@ -22,7 +27,7 @@ async function once(url, dest, onProgress) {
   try { return await save(await net.fetch(url, { redirect: 'follow', signal: ctl.signal }), dest, onProgress, alive); } finally { clearTimeout(quiet); }
 }
 async function save(res, dest, onProgress, alive) {
-  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(`Download failed (${res.status})`), { status: res.status });
   const total = Number(res.headers.get('content-length')) || 0;
   const out = fs.createWriteStream(dest + '.part');
   let failed = null; // e.g. the disk is full
@@ -44,4 +49,10 @@ async function save(res, dest, onProgress, alive) {
   await fsp.rename(dest + '.part', dest);
   return dest;
 }
-module.exports = { download };
+// Tries each mirror in turn when a link has moved (e.g. a renamed release asset).
+async function downloadAny(urls, dest, onProgress) {
+  for (let i = 0; ; i++) {
+    try { return await download(urls[i], dest, onProgress); } catch (e) { if (!e.gone || i === urls.length - 1) throw e; }
+  }
+}
+module.exports = { download, downloadAny };

@@ -11,7 +11,9 @@ const { promisify } = require('util');
 const run = promisify(execFile);
 
 const SOURCES = {
-  wine: { version: '11.21', url: 'https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.21/wine-staging-11.21-osx64.tar.xz', size: 217 },
+  wine: { version: '11.21', url: 'https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.21/wine-staging-11.21-macos-x64.tar.xz', size: 218,
+    // Gcenx renamed the asset in Dec 2026 (osx64 -> macos-x64); keep the old name as a fallback.
+    alt: ['https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.21/wine-staging-11.21-osx64.tar.xz'] },
   dxmt: { version: '0.80', url: 'https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz', size: 17 },
   dxvk: { version: '1.10.3', url: 'https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-20230507-repack/dxvk-macOS-async-v1.10.3-20230507-repack.tar.gz', size: 2 },
 };
@@ -73,7 +75,7 @@ function installRosetta() {
   });
 }
 
-const { download } = require('./net');
+const { download, downloadAny } = require('./net');
 
 async function cleanDownloads() {
   for (const k of Object.keys(SOURCES)) await fsp.rm(path.join(dirs().downloads, path.basename(SOURCES[k].url)), { force: true });
@@ -91,7 +93,7 @@ async function install(onStep) {
   let base = 0;
   for (const [k, w] of parts) {
     const file = path.join(d.downloads, path.basename(SOURCES[k].url));
-    if (!(await exists(file))) await download(SOURCES[k].url, file, (f) => onStep({ step: 'download', part: k, progress: base + f * w }));
+    if (!(await exists(file))) await downloadAny([SOURCES[k].url, ...(SOURCES[k].alt || [])], file, (f) => onStep({ step: 'download', part: k, progress: base + f * w }));
     base += w;
   }
   onStep({ step: 'unpack', progress: 1 });
