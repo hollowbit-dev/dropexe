@@ -22,7 +22,9 @@ const SOURCES = {
 const WINE10 = {
   version: '10.0_8',
   engine: { url: 'https://github.com/Sikarugir-App/Engines/releases/download/v1.0/WS12WineSikarugir10.0_8.tar.xz', size: 159 },
-  frameworks: { url: 'https://github.com/Sikarugir-App/Template/releases/download/v1.0/Template-1.0.11.tar.xz', size: 81 },
+  // Sikarugir swaps the Template file in place (1.0.11 became 1.0.30), so older names stay as backups.
+  frameworks: { url: 'https://github.com/Sikarugir-App/Template/releases/download/v1.0/Template-1.0.30.tar.xz', size: 90,
+    alt: ['https://github.com/Sikarugir-App/Template/releases/download/v1.0/Template-1.0.11.tar.xz'] },
 };
 // Apple's Game Porting Toolkit (D3DMetal: DirectX 11 and 12 straight to Metal), as Gcenx's ready-made Wine build.
 // Apple's licence allows free, non-commercial sharing, so it's fetched only after the user accepts it in DropExe.
@@ -137,7 +139,7 @@ async function ensureWine10(onProgress = () => {}) {
   const eng = path.join(d.downloads, path.basename(WINE10.engine.url));
   const tpl = path.join(d.downloads, path.basename(WINE10.frameworks.url));
   if (!(await exists(eng))) await download(WINE10.engine.url, eng, (f) => onProgress(f * 0.65));
-  if (!(await exists(tpl))) await download(WINE10.frameworks.url, tpl, (f) => onProgress(0.65 + f * 0.3));
+  if (!(await exists(tpl))) await downloadAny([WINE10.frameworks.url, ...WINE10.frameworks.alt], tpl, (f) => onProgress(0.65 + f * 0.3));
   const tmp = path.join(d.engine, 'tmp10');
   await fsp.rm(tmp, { recursive: true, force: true });
   await fsp.mkdir(tmp, { recursive: true });
