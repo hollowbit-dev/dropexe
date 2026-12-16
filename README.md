@@ -68,3 +68,5 @@ node test/shots.mjs /tmp/shot   # demo screenshots
 - **[Clipshaper](https://hollowbit.dev/clipshaper/)**: long videos to short clips
 - **[Diskshaper](https://hollowbit.dev/diskshaper/)**: free up disk space safely
 - **[Fileshaper](https://hollowbit.dev/fileshaper/)**: compress, convert, sign PDFs
+
+Also from the maker: [Mendrail](https://mendrail.com/check), a free break test for apps built with AI tools.
