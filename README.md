@@ -62,6 +62,10 @@ npm start
 node test/shots.mjs /tmp/shot   # demo screenshots
 ```
 
+## Support Hollowbit
+
+DropExe is free and always will be. If it saved you some time, you can leave a tip on [Ko-fi](https://ko-fi.com/hollowbit). It helps me keep making free apps.
+
 ## More free apps from Hollowbit
 
 - **[Melodyshaper](https://hollowbit.dev/melodyshaper/)**: hum a tune into a song
